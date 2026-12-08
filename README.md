@@ -22,7 +22,7 @@
 | **MiniMax** Coding Plan | 5小时 / 7天 双窗口 | `GET /v1/api/openplatform/coding_plan/remains`，Bearer Key |
 | **ZenMux** | 5小时 / 7天 双窗口 + USD 金额 | 直接查 provider 自己的 `base_url`，Bearer Key |
 | **OpenCode Go** | 5小时 / 7天 / 月 三窗口使用率与重置时间 | `GET opencode.ai/zen/go/v1/usage`，Bearer sk- 鉴权 |
-| **CommandCode**（GOAT / Pro / Max…） | 5小时 / 周 / 月 使用率 + credits 余额（USD） | 官方 CLI 的 `/alpha` 私有路由 |
+| **CommandCode**（GOAT / Pro / Max…） | 5小时 / 周 / 月 使用率 + credits 余额 | 官方 CLI 的 `/alpha` 私有路由 |
 | **Ollama Cloud** | 月度额度（USD）或 5小时 / 周 双窗口 | `GET ollama.com/api/balance`，Bearer Key |
 | **小米 MiMo** Token Plan | 额度档（积分，周期可月付可年付） | `GET token-plan-cn.xiaomimimo.com/v1/platform/token_plan`，Bearer `tp-` Key |
 | **小米 MiMo** 余额 | 按量付费余额（CNY）+ 服务可用状态 | `GET api.xiaomimimo.com/v1/platform/balance`，Bearer `sk-` Key |
@@ -56,9 +56,9 @@ MiMo 的「套餐」和「按量付费」是**两个独立系统**，Key 前缀�
 
 ### 关于 CommandCode 的月度口径
 
-`billing/credits` 返回的是**剩余**池，不是总额。所以月度使用率按 `已花 ÷ (已花 + 剩余)` 计算 —— 实测 GOAT 周期内 30.90 已花 + 39.35 剩余 = 70.25 总额。
+`billing/credits` 返回的是**剩余**池，不是总额。所以月度使用率按 `已花 ÷ (已花 + 剩余)` 计算 —— GOAT 的 5h / 周上限是 14 / 35 credits，名义月池 70 credits；本周期账面 71.52 已花 + 0.06 剩余 = 71.58 credits。注意 credits 是 usage-value 单位（$70 档模型 1 credit≈$1，$100 档≈$1.43），不是纯 USD。
 
-若直接把剩余当总额（`已花 ÷ 剩余`），百分比会在周期后段严重高估：同样的数据会把 44% 算成 78%。
+若直接把剩余当总额（`已花 ÷ 剩余`），百分比会在周期后段严重高估，剩余越少误差越大。
 
 ---
 

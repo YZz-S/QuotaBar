@@ -129,6 +129,8 @@ struct ProviderUsage: Codable, Identifiable, Hashable {
     var subtitle: String? = nil
     /// 余额型指标（DeepSeek）
     var balance: Double? = nil
+    /// 余额单位（CommandCode 套餐余额是 credits，不是 USD）；有值时余额文案不用货币符号
+    var balanceUnit: String? = nil
     /// 额外充值/赠送的付费额度（CommandCode purchased + free）。不随套餐周期重置，
     /// 与套餐月度额度分开统计；不放进 `windows`，否则 percent=0 会在菜单栏显示成「付费 0%」。
     var paidBalance: Double? = nil

@@ -166,7 +166,7 @@ def window_display_order(w):
 
 def usage(kind, ok, windows=None, subtitle=None, balance=None,
           currency=None, is_available=None, error=None, source=None,
-          paid_balance=None):
+          paid_balance=None, balance_unit=None):
     return {
         "kind": kind,
         "ok": ok,
@@ -174,6 +174,8 @@ def usage(kind, ok, windows=None, subtitle=None, balance=None,
         "windows": windows or [],
         "subtitle": subtitle,
         "balance": balance,
+        # 余额单位（CommandCode 套餐余额是 credits，不是 USD）；有值时不用货币符号
+        "balanceUnit": balance_unit,
         # 额外充值/赠送的付费额度（CommandCode purchased + free），与套餐月度额度分开
         "paidBalance": paid_balance,
         "currency": currency,
@@ -955,6 +957,8 @@ def fetch_commandcode(credential, timeout):
     payg_only = limits.get("limited") is False
 
     windows = []
+    # CommandCode 的 cap/used 是 credits（usage-value 单位），不是 USD
+    credit_unit = "credits"
     if not payg_only:
         for field, label in (("fiveHour", W_5H), ("weekly", W_7D)):
             node = limits.get(field)
@@ -966,14 +970,14 @@ def fetch_commandcode(credential, timeout):
             used = j_num(node, "used") or 0
             windows.append(quota_window(
                 label, max(0.0, min(100.0, used / cap * 100)),
-                used=used, total=cap, unit="USD",
+                used=used, total=cap, unit=credit_unit,
                 reset_time=j_date(node, "resetAt")))
-    # 套餐月度：monthly 池是「剩余」，套餐总额 = 已花 + 剩余（直接 spent/剩余 会虚高）
+    # 套餐月度：monthly 池是「剩余」，月池 = 已花 + 剩余（直接 spent/剩余 会虚高）
     if monthly_remain > 0 or monthly_spent > 0:
         allotment = monthly_spent + monthly_remain
         windows.append(quota_window(
             W_MONTH, max(0.0, min(100.0, monthly_spent / allotment * 100)),
-            used=monthly_spent, total=allotment, unit="USD",
+            used=monthly_spent, total=allotment, unit=credit_unit,
             reset_time=period_end, remaining_override=monthly_remain))
 
     if not windows and paid_remain <= 0:
@@ -985,6 +989,7 @@ def fetch_commandcode(credential, timeout):
     return usage("commandcode", True, windows=windows,
                  subtitle=_cc_plan_label(plan_id),
                  balance=monthly_remain if monthly_remain > 0 else None,
+                 balance_unit=credit_unit if monthly_remain > 0 else None,
                  paid_balance=paid_remain if paid_remain > 0 else None,
                  currency="USD" if pool > 0 else None,
                  source=credential.get("sourceName"))
@@ -1450,9 +1455,14 @@ def render(results, style, credentials, thresholds):
             lines.append(f"  余额 {color(f'{symbol}{balance:g} {currency}')}{state_text}")
         else:
             if result.get("balance") is not None:
-                currency = (result.get("currency") or "USD").upper()
-                symbol = {"CNY": "¥", "USD": "$"}.get(currency, currency + " ")
-                lines.append(f"  余额 {symbol}{result['balance']:.2f}")
+                balance_unit = result.get("balanceUnit")
+                if balance_unit:
+                    # CommandCode：余额是 credits，不是美元
+                    lines.append(f"  余额 {fmt_num(result['balance'])} {balance_unit}")
+                else:
+                    currency = (result.get("currency") or "USD").upper()
+                    symbol = {"CNY": "¥", "USD": "$"}.get(currency, currency + " ")
+                    lines.append(f"  余额 {symbol}{result['balance']:.2f}")
             for w in sorted(result.get("windows", []), key=window_display_order):
                 color = level_color(style, w["percent"])
                 reset_text = ""
@@ -1466,11 +1476,13 @@ def render(results, style, credentials, thresholds):
                              f"  {color(fmt_pct(w['percent']) + '%')}{reset_text}")
                 detail = []
                 remaining = window_remaining(w)
+                unit = w.get("unit") or ""
+                # ASCII 单位（USD / credits）前留空格；中文单位（积分 / 次）紧跟数字
+                unit_text = f" {unit}" if unit and unit.isascii() else unit
                 if remaining is not None:
-                    unit = w.get("unit") or ""
-                    detail.append(f"剩余 {fmt_num(remaining)}{unit}")
+                    detail.append(f"剩余 {fmt_num(remaining)}{unit_text}")
                 if w.get("used") is not None and w.get("total") is not None:
-                    detail.append(f"已用 {fmt_num(w['used'])}/{fmt_num(w['total'])}")
+                    detail.append(f"已用 {fmt_num(w['used'])}/{fmt_num(w['total'])}{unit_text}")
                 if detail:
                     lines.append("       " + style.dim(" · ".join(detail)))
         lines.append("")

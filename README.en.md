@@ -22,7 +22,7 @@ Collects quota from Volcengine Ark, Zhipu GLM, Kimi For Coding, MiniMax, ZenMux,
 | **MiniMax** Coding Plan | 5h / 7d windows | `GET /v1/api/openplatform/coding_plan/remains` with a Bearer key |
 | **ZenMux** | 5h / 7d windows + USD amounts | Queries the provider's own `base_url`; Bearer key |
 | **OpenCode Go** | 5h / 7d / monthly usage and reset time | `GET opencode.ai/zen/go/v1/usage` with a Bearer sk- key |
-| **CommandCode** (GOAT / Pro / Max…) | 5h / weekly / monthly usage + credits balance (USD) | The official CLI's private `/alpha` routes |
+| **CommandCode** (GOAT / Pro / Max…) | 5h / weekly / monthly usage + credits balance | The official CLI's private `/alpha` routes |
 | **Ollama Cloud** | Monthly allowance (USD) or 5h / weekly windows | `GET ollama.com/api/balance` with a Bearer key |
 | **Xiaomi MiMo** Token Plan | One credit-based tier (plan can bill monthly or yearly) | `GET token-plan-cn.xiaomimimo.com/v1/platform/token_plan` with a Bearer `tp-` key |
 | **DeepSeek** | Account balance (CNY) + service availability | `GET /user/balance` |
@@ -41,9 +41,9 @@ Percent semantics **differ per provider** (some return used, some remaining, som
 
 ### A note on CommandCode's monthly math
 
-`billing/credits` returns the **remaining** pool, not the total allotment. Monthly usage is therefore `spent ÷ (spent + remaining)` — measured on GOAT: 30.90 spent + 39.35 remaining = 70.25 total.
+`billing/credits` returns the **remaining** pool, not the total allotment. Monthly usage is therefore `spent ÷ (spent + remaining)` — GOAT's 5-hour / weekly caps are 14 / 35 credits and its nominal monthly pool is 70 credits; this cycle's ledger reads 71.52 spent + 0.06 remaining = 71.58 credits. Credits are usage-value units (≈$1 each on $70-allowance models, ≈$1.43 on $100-allowance models), not plain USD.
 
-Treating the remaining pool as the total (`spent ÷ remaining`) badly overstates usage late in a billing period: the same numbers would read 78% instead of 44%.
+Treating the remaining pool as the total (`spent ÷ remaining`) badly overstates usage late in a billing period; the smaller the remainder, the larger the error.
 
 ---
 

@@ -42,7 +42,8 @@ func levelColor(_ percent: Double) -> Color {
 }
 
 extension Double {
-    var groupedInt: String { formatted(.number.precision(.fractionLength(0))) }
+    /// 额度数值：整数带千分位，小数最多两位（71.52 / 0.06）
+    var quotaAmount: String { formatted(.number.precision(.fractionLength(0...2))) }
     var money2: String { formatted(.number.precision(.fractionLength(2))) }
     /// 百分比：整数不带小数，非整数保留 1 位（80.9% / 5%）
     var percentText: String { formatted(.number.precision(.fractionLength(0...1))) + "%" }
@@ -54,7 +55,7 @@ extension QuotaWindow {
     /// 剩余额度：有绝对值显示「余 1,760 积分」，火山仅给百分比时显示「余 19.1%」
     var remainingText: String {
         if let remaining {
-            return "余 " + remaining.groupedInt + (unit.map { " \($0)" } ?? "")
+            return "余 " + remaining.quotaAmount + (unit.map { " \($0)" } ?? "")
         }
         return "余 " + max(0, 100 - percent).percentText
     }
@@ -62,7 +63,7 @@ extension QuotaWindow {
     /// 已用 / 总量文案「2,343 / 10,000 积分」，无绝对值时为 nil
     var usageText: String? {
         guard let used, let total, total > 0 else { return nil }
-        return "\(used.groupedInt) / \(total.groupedInt)" + (unit.map { " \($0)" } ?? "")
+        return "\(used.quotaAmount) / \(total.quotaAmount)" + (unit.map { " \($0)" } ?? "")
     }
 
     /// 相对重置时间「2小时后重置」
@@ -95,6 +96,10 @@ extension ProviderUsage {
 
     var balanceText: String? {
         guard let balance else { return nil }
+        // CommandCode 的套餐余额是 credits（usage-value 单位），不能套 USD 符号
+        if let balanceUnit, !balanceUnit.isEmpty {
+            return balance.quotaAmount + " " + balanceUnit
+        }
         return currencySymbol + balance.money2
     }
 
