@@ -2,7 +2,7 @@ import Foundation
 
 /// 解析口径自检：用各家真实响应的形态驱动纯解析函数，不联网、不需要凭据。
 ///
-/// swiftc -O Shared/Models.swift Shared/QueryService.swift scripts/PlanParsersCheck.swift \
+/// swiftc -O Shared/Models.swift Shared/QueryService.swift Shared/ViewHelpers.swift scripts/PlanParsersCheck.swift \
 ///        -o build/planparsers && ./build/planparsers
 ///
 /// 这里的 fixture 取自 cc-switch `src-tauri/src/services/coding_plan.rs` 的单元测试样例
@@ -308,6 +308,8 @@ struct PlanParsersCheck {
         let byName = Dictionary(uniqueKeysWithValues: monthly.windows.map { ($0.name, $0) })
         expect(close(byName[QuotaWindow.fiveHour]?.percent ?? -1, 0.1034115348 / 14 * 100),
                "CommandCode: 5h = used/cap")
+        expect(byName[QuotaWindow.fiveHour]?.unit == "credits",
+               "CommandCode: 5h 单位是 credits（usage-value，不是 USD）")
         expect(close(byName[QuotaWindow.weekly]?.percent ?? -1, 5.6383312296 / 35 * 100),
                "CommandCode: 周 = used/cap")
 
@@ -320,6 +322,10 @@ struct PlanParsersCheck {
                "CommandCode: 月总额 = 已花 + 剩余")
         expect(close(month?.remainingOverride ?? -1, 32.3878278101),
                "CommandCode: 月剩余取 credits 池")
+        expect(month?.unit == "credits",
+               "CommandCode: 月档单位是 credits 而不是 USD")
+        expect(monthly.balanceUnit == "credits",
+               "CommandCode: 余额单位是 credits")
         expect((month?.percent ?? 100) < 60,
                "CommandCode: 还有 $32 余额时不能显示成满额",
                "得到 \(month?.percent ?? -1)")

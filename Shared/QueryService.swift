@@ -476,6 +476,9 @@ enum QueryService {
         let paygOnly = JSONUtil.bool(windowLimits, "limited") == false
 
         var windows: [QuotaWindow] = []
+        // cap/used 是 CommandCode 的 credits（usage-value 单位），不是 USD：$70 档模型 1 credit≈$1，
+        // $100 档模型 1 credit≈$1.43。百分比不受影响，但绝对值不能标成美元。
+        let creditUnit = "credits"
         if !paygOnly {
             for (key, label) in [("fiveHour", QuotaWindow.fiveHour), ("weekly", QuotaWindow.weekly)] {
                 guard let win = windowLimits[key] as? [String: Any] else { continue }
@@ -485,18 +488,19 @@ enum QueryService {
                 windows.append(QuotaWindow(
                     name: label,
                     percent: min(max(used / cap * 100, 0), 100),
-                    used: used, total: cap, unit: "USD",
+                    used: used, total: cap, unit: creditUnit,
                     resetTime: JSONUtil.date(win, "resetAt")))
             }
         }
         if monthlyRemain > 0 || monthSpent > 0 {
-            // 套餐 monthly 池是「剩余」：套餐总额 = 已花 + 剩余（实测 GOAT：37.88 + 32.39 = 70.27）。
+            // 套餐 monthly 池是「剩余」：月池 = 已花 + 剩余（实测 GOAT：71.52 + 0.06 = 71.58 credits；
+            // 名义 70 credits，反推值会漂移，差额来源不明）。
             // 因此使用率 = spent /(spent + remaining)；直接 spent/remaining 会在周期后段严重高估。
             let allotment = monthSpent + monthlyRemain
             windows.append(QuotaWindow(
                 name: QuotaWindow.monthly,
                 percent: min(max(monthSpent / allotment * 100, 0), 100),
-                used: monthSpent, total: allotment, unit: "USD",
+                used: monthSpent, total: allotment, unit: creditUnit,
                 resetTime: periodEnd,
                 remainingOverride: monthlyRemain))
         }
@@ -510,6 +514,7 @@ enum QueryService {
         return ProviderUsage(kind: .commandCode, ok: true,
                              windows: windows, subtitle: plan,
                              balance: monthlyRemain > 0 ? monthlyRemain : nil,
+                             balanceUnit: monthlyRemain > 0 ? creditUnit : nil,
                              paidBalance: paidRemain > 0 ? paidRemain : nil,
                              currency: pool > 0 ? "USD" : nil)
     }
