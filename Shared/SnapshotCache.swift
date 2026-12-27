@@ -1,4 +1,54 @@
+import Darwin
 import Foundation
+
+/// 以 0600 权限创建文件并写入：先在同目录用 O_EXCL 创建 0600 临时文件，再原子 rename
+/// 覆盖目标。权限在创建瞬间就生效（不依赖写后 chmod），失败写日志而不是 try? 静默吞掉。
+enum SecureFile {
+    @discardableResult
+    static func write(_ data: Data, to url: URL) -> Bool {
+        let temp = url.deletingLastPathComponent()
+            .appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        guard fd >= 0 else {
+            NSLog("QuotaBar: 无法以 0600 创建 %@（errno %d）", temp.path, errno)
+            return false
+        }
+        var closed = false
+        defer {
+            if !closed { close(fd) }
+            if FileManager.default.fileExists(atPath: temp.path) {
+                try? FileManager.default.removeItem(at: temp)
+            }
+        }
+        let written = data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) -> Bool in
+            guard let base = buffer.baseAddress else { return true }
+            var offset = 0
+            while offset < buffer.count {
+                let result = Darwin.write(fd, base.advanced(by: offset), buffer.count - offset)
+                if result < 0 {
+                    if errno == EINTR { continue }
+                    return false
+                }
+                offset += result
+            }
+            return true
+        }
+        guard written else {
+            NSLog("QuotaBar: 写入 %@ 失败（errno %d）", url.path, errno)
+            return false
+        }
+        if fchmod(fd, 0o600) != 0 {
+            NSLog("QuotaBar: 收紧 %@ 权限失败（errno %d）", url.path, errno)
+        }
+        closed = true
+        close(fd)
+        guard rename(temp.path, url.path) == 0 else {
+            NSLog("QuotaBar: 原子替换 %@ 失败（errno %d）", url.path, errno)
+            return false
+        }
+        return true
+    }
+}
 
 /// App 与 widget 扩展共享的 App Group 容器。widget 已沙箱化（macOS 插件注册的硬性要求），
 /// 只能通过该容器与未沙箱的 App 交换凭据与快照。
@@ -54,8 +104,13 @@ enum AppGroup {
             guard (try? FileManager.default.copyItem(at: source, to: target)) != nil else { continue }
             copied.append(source.lastPathComponent)
             // 凭据文件保持 0600，别因为复制放宽了权限
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600],
-                                                   ofItemAtPath: target.path)
+            do {
+                try FileManager.default.setAttributes([.posixPermissions: 0o600],
+                                                      ofItemAtPath: target.path)
+            } catch {
+                NSLog("QuotaBar: 迁移后收紧 %@ 权限为 0600 失败: %@",
+                      target.path, error.localizedDescription)
+            }
         }
 
         if !copied.isEmpty {
@@ -73,8 +128,15 @@ enum SnapshotCache {
     static func save(_ usages: [ProviderUsage]) {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(usages) else { return }
-        try? data.write(to: fileURL, options: .atomic)
+        let data: Data
+        do {
+            data = try encoder.encode(usages)
+        } catch {
+            // 编码失败（如非有限数值）不能静默：至少留下日志，便于定位陈旧快照
+            NSLog("QuotaBar: 快照编码失败，本次不更新: %@", error.localizedDescription)
+            return
+        }
+        SecureFile.write(data, to: fileURL)
     }
 
     static func load() -> [ProviderUsage]? {

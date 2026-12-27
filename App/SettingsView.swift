@@ -616,7 +616,7 @@ struct SettingsView: View {
                         Spacer()
                     }
                     .font(.caption)
-                    Text("端口约定：465 = SSL，587 = STARTTLS，25 = 尝试加密。QQ / 163 / Gmail 等需在邮箱设置里生成授权码，用授权码代替登录密码。")
+                    Text("端口约定：465 = SSL（隐式 TLS）；其余端口（587 / 25 等）一律强制 STARTTLS，不会降级为明文。QQ / 163 / Gmail 等需在邮箱设置里生成授权码，用授权码代替登录密码。")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }

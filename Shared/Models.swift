@@ -242,10 +242,14 @@ enum JSONUtil {
 
     static func double(_ dict: [String: Any], _ keys: String...) -> Double? {
         for key in keys {
-            if let number = dict[key] as? NSNumber { return number.doubleValue }
-            if let number = dict[key] as? Double { return number }
+            if let number = dict[key] as? NSNumber, number.doubleValue.isFinite {
+                return number.doubleValue
+            }
+            if let number = dict[key] as? Double, number.isFinite { return number }
             if let number = dict[key] as? Int { return Double(number) }
-            if let text = dict[key] as? String, let number = Double(text) { return number }
+            if let text = dict[key] as? String, let number = Double(text), number.isFinite {
+                return number
+            }
         }
         return nil
     }
@@ -286,7 +290,7 @@ enum JSONUtil {
                     return parsed
                 }
             }
-            if let seconds, seconds > 0 {
+            if let seconds, seconds.isFinite, seconds > 0, seconds < 253_402_300_800 {
                 return seconds < 100_000_000_000
                     ? Date(timeIntervalSince1970: seconds)
                     : Date(timeIntervalSince1970: seconds / 1000)

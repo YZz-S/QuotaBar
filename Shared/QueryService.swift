@@ -193,7 +193,10 @@ enum QueryService {
     private static func fetchZhipu(_ credential: ProviderCredentials, timeout: TimeInterval) async throws -> ProviderUsage {
         guard let apiKey = credential.apiKey else { throw QueryError.missingCredentials("智谱 apiKey 未配置") }
         let urlString = credential.baseUrl ?? "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
-        guard let url = URL(string: urlString) else { throw QueryError.remote("智谱 baseUrl 无效") }
+        guard let url = URL(string: urlString), url.scheme?.lowercased() == "https",
+              url.host?.isEmpty == false else {
+            throw QueryError.remote("智谱 baseUrl 无效（仅允许 https 地址）")
+        }
 
         var request = URLRequest(url: url)
         request.setValue(apiKey, forHTTPHeaderField: "Authorization") // 智谱：裸 key，无 Bearer 前缀
@@ -683,8 +686,9 @@ extension QueryService {
 
     private static func fetchZenMux(_ credential: ProviderCredentials, timeout: TimeInterval) async throws -> ProviderUsage {
         guard let key = credential.apiKey else { throw QueryError.missingCredentials("ZenMux API Key 未配置") }
-        guard let base = credential.baseUrl, let url = URL(string: base) else {
-            throw QueryError.remote("ZenMux: 未获取到 baseUrl（额度端点就是 provider 的 base_url）")
+        guard let base = credential.baseUrl, let url = URL(string: base),
+              url.scheme?.lowercased() == "https", url.host?.isEmpty == false else {
+            throw QueryError.remote("ZenMux: 未获取到有效的 https baseUrl（额度端点就是 provider 的 base_url）")
         }
         let json = try await getJSON(url,
             headers: ["Authorization": "Bearer \(key)", "Accept": "application/json"],
