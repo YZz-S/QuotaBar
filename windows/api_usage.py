@@ -20,8 +20,10 @@ import argparse
 import concurrent.futures
 import hashlib
 import hmac
+import http.client
 import ipaddress
 import json
+import math
 import os
 import re
 import socket
@@ -56,6 +58,20 @@ W_5H, W_7D, W_MONTH = "5小时", "7天", "月"
 W_CREDITS = "额度"
 
 # ---------------------------------------------------------------------------
+# 文本消毒：厂商 JSON 与配置里的字符串不可信，打印到终端（Windows 上主动启用了
+# ANSI/VT 处理）前必须剥离 C0/C1 控制字符（含 ESC），防止伪造输出/改标题/OSC 注入。
+
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def clean_text(value):
+    """去掉字符串里的控制字符（含 ESC / CR / LF）；非字符串原样返回。"""
+    if not isinstance(value, str):
+        return value
+    return _CONTROL_RE.sub("", value)
+
+
+# ---------------------------------------------------------------------------
 # 宽容的 JSON 字段提取（对应 Shared/Models.swift 的 JSONUtil）
 
 
@@ -73,12 +89,19 @@ def j_num(d, *keys):
         if isinstance(v, bool):
             continue
         if isinstance(v, (int, float)):
-            return float(v)
+            try:
+                number = float(v)
+            except OverflowError:
+                continue
+            if math.isfinite(number):
+                return number
         if isinstance(v, str):
             try:
-                return float(v)
+                number = float(v)
             except ValueError:
-                pass
+                continue
+            if math.isfinite(number):
+                return number
     return None
 
 
@@ -101,30 +124,47 @@ def j_bool(d, key):
     return None
 
 
+def _epoch_to_datetime(seconds):
+    """秒/毫秒时间戳 → 本地时区 datetime；非有限、越界或转换失败返回 None。"""
+    if not math.isfinite(seconds) or seconds <= 0:
+        return None
+    if seconds >= 100_000_000_000:
+        seconds /= 1000.0
+    if seconds >= 253_402_300_800:
+        return None
+    try:
+        return datetime.fromtimestamp(seconds).astimezone()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 def j_date(d, *keys):
-    """时间戳秒/毫秒自适应，或 ISO8601 字符串 → 本地时区 datetime"""
+    """时间戳秒/毫秒自适应，或 ISO8601 字符串 → 本地时区 datetime
+
+    厂商返回值不可信：超大/负/inf/NaN 时间戳一律视为无法解析（返回 None），
+    不能让 OverflowError/OSError 逃逸导致整轮查询或 --watch 崩溃。
+    """
     for k in keys:
         raw = d.get(k)
         if raw is None:
             continue
         if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-            seconds = float(raw)
-            if seconds > 0:
-                if seconds >= 100_000_000_000:
-                    seconds /= 1000.0
-                return datetime.fromtimestamp(seconds).astimezone()
+            try:
+                dt = _epoch_to_datetime(float(raw))
+            except (OverflowError, ValueError):
+                dt = None
+            if dt is not None:
+                return dt
         if isinstance(raw, str):
             try:
-                seconds = float(raw)
-                if seconds > 0:
-                    if seconds >= 100_000_000_000:
-                        seconds /= 1000.0
-                    return datetime.fromtimestamp(seconds).astimezone()
+                dt = _epoch_to_datetime(float(raw))
             except ValueError:
-                pass
+                dt = None
+            if dt is not None:
+                return dt
             try:
                 return datetime.fromisoformat(raw.replace("Z", "+00:00")).astimezone()
-            except ValueError:
+            except (ValueError, OverflowError):
                 continue
     return None
 
@@ -172,16 +212,16 @@ def usage(kind, ok, windows=None, subtitle=None, balance=None,
         "ok": ok,
         "queryDate": datetime.now(timezone.utc).isoformat(),
         "windows": windows or [],
-        "subtitle": subtitle,
+        "subtitle": clean_text(subtitle),
         "balance": balance,
         # 余额单位（CommandCode 套餐余额是 credits，不是 USD）；有值时不用货币符号
-        "balanceUnit": balance_unit,
+        "balanceUnit": clean_text(balance_unit),
         # 额外充值/赠送的付费额度（CommandCode purchased + free），与套餐月度额度分开
         "paidBalance": paid_balance,
-        "currency": currency,
+        "currency": clean_text(currency),
         "isAvailable": is_available,
-        "errorMessage": error,
-        "sourceName": source,
+        "errorMessage": clean_text(error),
+        "sourceName": clean_text(source),
     }
 
 
@@ -445,11 +485,65 @@ def _read_creds(path):
         return []
 
 
+def _ensure_state_dir():
+    """创建状态目录并收紧为仅当前用户可访问（0700）。"""
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    if os.name != "nt":
+        try:
+            os.chmod(STATE_DIR, 0o700)
+        except OSError:
+            pass
+
+
+def _restrict_file_permissions(path):
+    """把已存在的文件收紧为仅当前用户可读写。
+
+    POSIX 用 chmod 0600；Windows 用 icacls 去掉继承 ACL、只授权当前用户。
+    """
+    if os.name == "nt":
+        user = os.environ.get("USERNAME") or ""
+        if not user:
+            return
+        try:
+            subprocess.run(
+                ["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:F"],
+                capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def _write_private_text(path, text):
+    """创建时即限制为 0600 的写入（不会先按默认 umask 落明文再补 chmod）。"""
+    _ensure_state_dir()
+    if os.name == "nt":
+        path.write_text(text, encoding="utf-8")
+        _restrict_file_permissions(path)
+        return
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = -1
+            handle.write(text)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
 def save_manual(credentials):
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    _ensure_state_dir()
     if credentials:
-        MANUAL_FILE.write_text(
-            json.dumps(credentials, ensure_ascii=False, indent=2), encoding="utf-8")
+        _write_private_text(
+            MANUAL_FILE,
+            json.dumps(credentials, ensure_ascii=False, indent=2))
     elif MANUAL_FILE.exists():
         MANUAL_FILE.unlink()
 
@@ -463,7 +557,64 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_OPENER = urllib.request.build_opener(_NoRedirect)
+def _is_blocked_ip(text):
+    """内网/环回/链路本地/保留/组播/未指定地址一律拒绝。"""
+    try:
+        addr = ipaddress.ip_address(str(text).split("%", 1)[0])
+    except ValueError:
+        return True
+    return (addr.is_private or addr.is_loopback or addr.is_link_local
+            or addr.is_reserved or addr.is_multicast or addr.is_unspecified)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """连接时重新解析并逐个校验，直接连到已校验的 IP。
+
+    校验与连接使用同一次 getaddrinfo 结果（杜绝 DNS rebinding TOCTOU）；
+    TLS 握手的 SNI 与 Host 头仍用原始主机名。
+    """
+
+    def connect(self):
+        last_error = None
+        infos = socket.getaddrinfo(
+            self.host, self.port or 443, 0, socket.SOCK_STREAM)
+        for family, socktype, proto, _, sockaddr in infos:
+            if _is_blocked_ip(sockaddr[0]):
+                last_error = ConnectionError(
+                    f"目标地址被拒绝（内网/保留地址）: {self.host}")
+                continue
+            sock = socket.socket(family, socktype, proto)
+            try:
+                if self.timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                    sock.settimeout(self.timeout)
+                if self.source_address:
+                    sock.bind(self.source_address)
+                sock.connect(sockaddr)
+                if self._tunnel_host:
+                    self.sock = sock
+                    self._tunnel()
+                    server_hostname = self._tunnel_host
+                else:
+                    server_hostname = self.host
+                self.sock = self._context.wrap_socket(
+                    sock, server_hostname=server_hostname)
+                return
+            except OSError as e:
+                last_error = e
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+        raise last_error or ConnectionError(f"域名解析失败: {self.host}")
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_PinnedHTTPSConnection, req,
+                            context=self._context)
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect, _PinnedHTTPSHandler())
 
 _FIXED_HOSTS = {"open.volcengineapi.com", "api.deepseek.com", "open.bigmodel.cn",
                 "opencode.ai", "api.commandcode.ai"}
@@ -477,13 +628,11 @@ def _validate_url(url):
     if host.lower() in _FIXED_HOSTS:
         return
     try:
-        infos = socket.getaddrinfo(host, parsed.port or 443)
+        infos = socket.getaddrinfo(host, parsed.port or 443, 0, socket.SOCK_STREAM)
     except socket.gaierror as e:
         raise ConnectionError(f"域名解析失败: {host}") from e
     for info in infos:
-        addr = ipaddress.ip_address(info[4][0])
-        if (addr.is_private or addr.is_loopback or addr.is_link_local
-                or addr.is_reserved or addr.is_multicast or addr.is_unspecified):
+        if _is_blocked_ip(info[4][0]):
             raise ConnectionError(f"目标地址被拒绝（内网/保留地址）: {host}")
 
 
@@ -901,7 +1050,7 @@ def _cc_plan_label(plan_id):
         "max10": "Max 10x", "max_10x": "Max 10x", "max-10x": "Max 10x",
         "max20": "Max 20x", "max_20x": "Max 20x", "max-20x": "Max 20x",
         "provider": "Provider",
-    }.get((plan_id or "").lower(), plan_id)
+    }.get((plan_id or "").lower(), clean_text(plan_id or ""))
 
 
 def fetch_commandcode(credential, timeout):
@@ -1288,9 +1437,8 @@ def _fetch_with_fallback(credential, timeout):
 
 def save_snapshot(results):
     try:
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        SNAPSHOT_FILE.write_text(
-            json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+        _write_private_text(
+            SNAPSHOT_FILE, json.dumps(results, ensure_ascii=False, indent=2))
     except OSError:
         pass
 
@@ -1437,17 +1585,17 @@ def render(results, style, credentials, thresholds):
 
     for result in results:
         kind = result["kind"]
-        name = DISPLAY_NAME.get(kind, kind)
-        source = style.dim(f"  [{result.get('sourceName') or '-'}]")
+        name = clean_text(DISPLAY_NAME.get(kind, kind))
+        source = style.dim(f"  [{clean_text(result.get('sourceName')) or '-'}]")
         if not result["ok"]:
-            lines.append(style.red(f"❌ {name}: {result.get('errorMessage') or '查询失败'}") + source)
+            lines.append(style.red(f"❌ {name}: {clean_text(result.get('errorMessage')) or '查询失败'}") + source)
             lines.append("")
             continue
-        subtitle = result.get("subtitle") or ""
+        subtitle = clean_text(result.get("subtitle")) or ""
         lines.append(style.bold(f"● {name} · {subtitle}") + source)
         if kind == "deepseek":
             balance = result.get("balance") or 0
-            currency = result.get("currency") or "CNY"
+            currency = clean_text(result.get("currency")) or "CNY"
             symbol = "¥" if currency.upper() == "CNY" else ""
             color = style.red if balance <= thresholds["deepseek"] else style.green
             state = result.get("isAvailable")
@@ -1455,12 +1603,12 @@ def render(results, style, credentials, thresholds):
             lines.append(f"  余额 {color(f'{symbol}{balance:g} {currency}')}{state_text}")
         else:
             if result.get("balance") is not None:
-                balance_unit = result.get("balanceUnit")
+                balance_unit = clean_text(result.get("balanceUnit"))
                 if balance_unit:
                     # CommandCode：余额是 credits，不是美元
                     lines.append(f"  余额 {fmt_num(result['balance'])} {balance_unit}")
                 else:
-                    currency = (result.get("currency") or "USD").upper()
+                    currency = (clean_text(result.get("currency")) or "USD").upper()
                     symbol = {"CNY": "¥", "USD": "$"}.get(currency, currency + " ")
                     lines.append(f"  余额 {symbol}{result['balance']:.2f}")
             for w in sorted(result.get("windows", []), key=window_display_order):
@@ -1507,7 +1655,7 @@ def credential_brief(c):
                 "ollama-cloud", "mimo-token-plan"):
         return f"apiKey {masked(c.get('apiKey'))}"
     if kind == "zenmux":
-        return f"apiKey {masked(c.get('apiKey'))} · {c.get('baseUrl')}"
+        return f"apiKey {masked(c.get('apiKey'))} · {clean_text(c.get('baseUrl'))}"
     return f"token {masked(c.get('bearerToken'))}"
 
 

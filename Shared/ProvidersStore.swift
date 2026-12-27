@@ -49,9 +49,12 @@ enum ProvidersStore {
     }
 
     private static func writeSecure(_ credentials: [ProviderCredentials], to url: URL) {
-        guard let data = try? JSONEncoder().encode(credentials) else { return }
-        try? data.write(to: url, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        do {
+            let data = try JSONEncoder().encode(credentials)
+            SecureFile.write(data, to: url)
+        } catch {
+            NSLog("QuotaBar: 凭据编码失败，未写入 %@: %@", url.path, error.localizedDescription)
+        }
     }
 
     private static func read(_ url: URL) -> [ProviderCredentials] {

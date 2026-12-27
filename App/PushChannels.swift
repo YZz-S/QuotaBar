@@ -29,7 +29,7 @@ struct PushChannelsConfig: Codable, Equatable {
         let raw = smtpTo.trimmingCharacters(in: .whitespacesAndNewlines)
         let candidates = raw.isEmpty ? smtpUsername : raw
         return candidates
-            .split(whereSeparator: { ",;，； \t\n".contains($0) })
+            .split(whereSeparator: { ",;，； \t\r\n".contains($0) })
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty && $0.contains("@") }
     }
@@ -48,9 +48,12 @@ enum PushChannelsStore {
     }
 
     static func save(_ config: PushChannelsConfig) {
-        guard let data = try? JSONEncoder().encode(config) else { return }
-        try? data.write(to: fileURL, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        do {
+            let data = try JSONEncoder().encode(config)
+            SecureFile.write(data, to: fileURL)
+        } catch {
+            NSLog("QuotaBar: 推送渠道配置编码失败，未保存: %@", error.localizedDescription)
+        }
     }
 }
 
@@ -85,19 +88,31 @@ enum PushChannelError: LocalizedError {
 
 /// 通过系统自带 /usr/bin/curl 发 SMTP 邮件。
 /// 账号密码只写入 0600 的临时 curl 配置文件（不进 argv、不落日志），发送后立即删除。
-/// 端口约定：465 走 smtps（隐式 TLS），587 走 STARTTLS（--ssl-reqd），25 尝试 STARTTLS。
+/// 端口约定：465 走 smtps（隐式 TLS）；其余端口（587 / 25 / 自定义）一律 ssl-reqd（强制 STARTTLS），
+/// 不提供任何允许降级为明文的模式。
 enum SMTPSender {
     static func send(subject: String, body: String, config: PushChannelsConfig) async throws {
         let host = config.smtpHost.trimmingCharacters(in: .whitespacesAndNewlines)
         let username = config.smtpUsername.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty else { throw PushChannelError.incomplete("SMTP 服务器为空") }
+        guard isValidHost(host) else {
+            throw PushChannelError.incomplete("SMTP 服务器地址格式无效")
+        }
         guard !username.isEmpty, !config.smtpPassword.isEmpty else {
             throw PushChannelError.incomplete("账号或密码/授权码为空")
         }
         guard let from = config.effectiveFromAddress else { throw PushChannelError.incomplete("发件人为空") }
         let recipients = config.recipientAddresses
         guard !recipients.isEmpty else { throw PushChannelError.incomplete("收件人为空") }
+        // 这些值会写进 curl 配置文件或邮件头：禁止换行/控制字符，避免注入额外配置行或头字段
+        guard [username, config.smtpPassword, from].allSatisfy(isSingleLine),
+              recipients.allSatisfy(isSingleLine) else {
+            throw PushChannelError.incomplete("账号/密码/发件人/收件人不能包含换行或控制字符")
+        }
         let port = config.smtpPort > 0 ? config.smtpPort : 465
+        guard (1...65535).contains(port) else {
+            throw PushChannelError.incomplete("SMTP 端口无效（应为 1–65535）")
+        }
 
         let temporary = FileManager.default.temporaryDirectory
             .appendingPathComponent("quotabar-smtp-\(UUID().uuidString)", isDirectory: true)
@@ -106,13 +121,12 @@ enum SMTPSender {
 
         let configFile = temporary.appendingPathComponent("curl.conf")
         let messageFile = temporary.appendingPathComponent("message.eml")
-        try Self.configFileText(config: config, host: host, port: port, username: username,
-                                from: from, recipients: recipients, messagePath: messageFile.path)
-            .write(to: configFile, atomically: true, encoding: .utf8)
-        try Self.messageText(subject: subject, body: body, from: from, recipients: recipients)
-            .write(to: messageFile, atomically: true, encoding: .utf8)
-        for file in [configFile, messageFile] {
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        let configText = Self.configFileText(config: config, host: host, port: port, username: username,
+                                             from: from, recipients: recipients, messagePath: messageFile.path)
+        let messageText = Self.messageText(subject: subject, body: body, from: from, recipients: recipients)
+        guard SecureFile.write(Data(configText.utf8), to: configFile),
+              SecureFile.write(Data(messageText.utf8), to: messageFile) else {
+            throw PushChannelError.incomplete("无法写入 0600 临时配置文件")
         }
 
         try await runCurl(configPath: configFile.path)
@@ -148,6 +162,29 @@ enum SMTPSender {
         }
     }
 
+    /// 主机名白名单字符集：RFC 主机名（字母/数字/连字符/点）或方括号 IPv6 字面量
+    static func isValidHost(_ host: String) -> Bool {
+        guard !host.isEmpty, host.utf8.count <= 253 else { return false }
+        if host.hasPrefix("["), host.hasSuffix("]") {
+            let inner = host.dropFirst().dropLast()
+            guard !inner.isEmpty else { return false }
+            return inner.unicodeScalars.allSatisfy {
+                ($0.value >= 48 && $0.value <= 57) || ($0.value >= 65 && $0.value <= 70)
+                    || ($0.value >= 97 && $0.value <= 102) || $0 == ":"
+            }
+        }
+        return host.unicodeScalars.allSatisfy {
+            let value = $0.value
+            return (value >= 48 && value <= 57) || (value >= 65 && value <= 90)
+                || (value >= 97 && value <= 122) || value == 45 || value == 46
+        }
+    }
+
+    /// 单行字段检查：不允许换行/回车/任何 C0 控制字符
+    static func isSingleLine(_ value: String) -> Bool {
+        !value.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
+    }
+
     private static func configFileText(config: PushChannelsConfig, host: String, port: Int,
                                        username: String, from: String,
                                        recipients: [String], messagePath: String) -> String {
@@ -156,9 +193,10 @@ enum SMTPSender {
         lines.append("silent")
         lines.append("show-error")
         lines.append("max-time = \"25\"")
-        lines.append("url = \"\(scheme)://\(host):\(port)\"")
-        if port == 587 { lines.append("ssl-reqd") }
-        else if port != 465 { lines.append("ssl") }
+        lines.append("url = \(quoted("\(scheme)://\(host):\(port)"))")
+        // 非 465 端口一律强制 STARTTLS：裸 ssl 在服务端不支持 TLS 时会降级为明文继续，
+        // 把下面的账号密码/授权码明文发出去。
+        if port != 465 { lines.append("ssl-reqd") }
         // QQ / 163 等国内邮箱的 AUTH PLAIN 实现与 curl 构造的三段式不兼容，会返回 535/67；
         // 必须显式指定 LOGIN（服务端 EHLO 里同时宣告 LOGIN PLAIN XOAUTH2）。
         lines.append("login-options = AUTH=LOGIN")
@@ -199,11 +237,14 @@ enum SMTPSender {
         return lines.joined(separator: "\r\n")
     }
 
-    /// curl 配置文件的双引号字面量：转义反斜杠与双引号
+    /// curl 配置文件的双引号字面量：转义反斜杠、双引号与换行/回车/制表符
     private static func quoted(_ raw: String) -> String {
         let escaped = raw
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\r", with: "\\r")
+            .replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\t", with: "\\t")
         return "\"\(escaped)\""
     }
 }
@@ -227,8 +268,10 @@ private extension String {
 enum WeComSender {
     static func send(text: String, config: PushChannelsConfig) async throws {
         let raw = config.wecomWebhook.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 仅接受官方 https webhook：key 在 query 里，http 或任意主机都可能把密钥与告警内容发出去
         guard let url = URL(string: raw), let scheme = url.scheme?.lowercased(),
-              scheme == "https" || scheme == "http", url.host != nil else {
+              scheme == "https", let host = url.host?.lowercased(),
+              host == "qyapi.weixin.qq.com" else {
             throw PushChannelError.badWebhookURL
         }
 
