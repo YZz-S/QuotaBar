@@ -125,6 +125,9 @@ enum AppGroup {
 enum SnapshotCache {
     static var fileURL: URL { AppGroup.dataDirectory.appendingPathComponent("snapshot.json") }
 
+    /// 快照写盘后的回调（由 App / Widget 入口注入，用于把额度样本写入每日账本；不在此文件硬耦合）
+    static var onSaved: (([ProviderUsage]) -> Void)? = nil
+
     static func save(_ usages: [ProviderUsage]) {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -137,6 +140,7 @@ enum SnapshotCache {
             return
         }
         SecureFile.write(data, to: fileURL)
+        onSaved?(usages)
     }
 
     static func load() -> [ProviderUsage]? {
