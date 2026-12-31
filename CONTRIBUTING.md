@@ -18,6 +18,11 @@ swiftc -O Shared/Models.swift Shared/ProvidersStore.swift Shared/QueryService.sw
 swiftc -O Shared/Models.swift Shared/QueryService.swift \
        scripts/PlanParsersCheck.swift -o build/planparsers && ./build/planparsers
 
+# 2b) 每日用量/差值/自动归因/SQLite 账本与备注自检（临时目录，不碰真实数据）
+swiftc -O Shared/Models.swift Shared/SnapshotCache.swift \
+       Shared/DailyUsageModels.swift Shared/UsageLedger.swift \
+       scripts/DailyUsageCheck.swift -o build/dailyusagecheck && ./build/dailyusagecheck
+
 # 3) 完整构建（要求两个 target 都通过）
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
   xcodebuild -project QuotaBar.xcodeproj -target QuotaBar \
@@ -41,6 +46,12 @@ python3 windows/api_usage.py --no-color
 5. `App/QuotaAlertCenter.swift` — 若是窗口型，`AlertConfig` 加阈值字段并在 `windowThreshold(for:)` 里返回；同步 `App/SettingsView.swift` 的两处表单（手动 Key 输入 + 阈值滑块）
 
 Windows 端对应 `windows/api_usage.py` 的 `KIND_ORDER` / `DISPLAY_NAME` / `_identify` / `FETCHERS` / `THRESHOLD_KEY` / `credential_brief`。
+
+## 改动「每日用量与备注」时
+
+- 纯算法（差值、跨天分摊、CommandCode 边界差值、归因建议、Markdown 导出）放在 `Shared/DailyUsageModels.swift`，SQLite 读写与游标放在 `Shared/UsageLedger.swift`（只 import `Foundation` + `SQLite3`，方便 `swiftc` 单独编译自检）。
+- 每次改完必跑 `DailyUsageCheck`（见上文 2b）；改新字段时同步在 `DailyUsageCheck` 补「旧库无该表/该字段可迁移、重复同步幂等」断言。
+- 读 Hermes `state.db` 一律 `SQLITE_OPEN_READONLY | SQLITE_OPEN_URI` + `PRAGMA query_only = ON`，**绝不在 Hermes 库里写任何数据**。
 
 字段口径与端点可参考 cc-switch 自己的实现：`src-tauri/src/services/coding_plan.rs`（Kimi / 智谱 / MiniMax / ZenMux / 火山 / OpenCode Go / CommandCode / Ollama Cloud / MiMo 全在里面）。
 

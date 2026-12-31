@@ -93,6 +93,22 @@ MiMo 的「套餐」和「按量付费」是**两个独立系统**，Key 前缀�
 
 ---
 
+## 每日用量与备注（按天复盘）
+
+「每日用量」Tab 用来回答三个问题：**哪天用了多少额度/token、为什么用了这么多、下次怎么省**。
+
+- **按天查看**：前后一天切换、点击日期打开日历任意选天、「回到今天」，以及最近 14 天横向快捷卡（显示每天云端 token 量；有备注的日期右上角带便签图标）。
+- **每家消耗指标（三条互补口径，界面分开标注，绝不混算）**：
+  1. **官方按天汇总（CommandCode）**：`/alpha/usage/summary?since=<UTC零点>` 相邻零点累计差值，给出**全账户口径**每天真实输入/输出 token、请求数与月池 credits 消耗。历史天算一次永久缓存（`is_final=1`），平时每次只刷新「今天零点以来」累计值，不耗套餐额度。`since` 必须传 UTC `...Z`（实测传 `+08:00` 偏移服务端会返回 0）。
+  2. **本机 Hermes token 明细（全部云端供应商 + 本地模型）**：只读 `~/.hermes/state.db` 的 `session_model_usage`，每 5 分钟按游标差值增量入账（增量归 `last_seen` 所在自然日）。首次回填时：`first_seen` 与 `last_seen` 同一天的行 **100% 精确落当日**；跨天行按重叠时长比例分摊并标记 `approx`（卡片显示「含少量跨天分摊」）。不解析 `agent.log*` —— 多进程滚动日志会丢行，部分日志与余量混算会导致重复计数（实测踩过坑）。按 `billing_base_url` 优先识别渠道（`custom` 可能是火山也可能是 `127.0.0.1` 本地 Strata），**本地/内网推理（127.0.0.1、局域网、Tailscale 100.x）单列「本地模型」，绝不计入云端消耗**。
+  3. **额度采样差值（所有已查询供应商）**：App 与小组件每次写 `snapshot.json` 都会记录额度样本（5 分钟内同值去抖）。余额型只累计余额下降（充值不计）；固定窗口（月 / 7天）只累计同一 `resetTime` 内的正向 `used`/`percent` 增量（窗口重置区间跳过，**5 小时滑动窗口不参与**，防止回落失真）。增量跨午夜按时间重叠比例分摊。注意 `balanceUnit`（如 `credits`）优先于 `currency`（USD），CommandCode 剩余池是 credits 不是美元。
+- **自动归因与优化建议**：自动算出缓存命中率、平均单次上下文大小、辅助任务（压缩/后台审查/审批/标题）占比、Top 会话与 cron 任务集中度，以及「官方有消耗但本机无记录（其他客户端/设备在共用 Key）」，给出具体省 token 建议；「明细拆解」可按模型 / 会话（带标题与来源标签）/ 任务类型切换查看。
+- **手写备注**：全天总备注 + 每家独立备注，支持快捷标签、插入模板，**停顿 0.8 秒自动保存、切日期自动保存**；「最近备注」可一键跳回对应日期；「复制日报」一键复制带 emoji 的 Markdown 报告，可直接贴进思源日记或发给 AI 分析。
+
+账本文件为 App Group 容器内的 `usage-ledger.sqlite`（`0600`，WAL，不含任何 API Key）。沙箱小组件只写自己的额度样本，读 Hermes 本地库与网络官方汇总由未沙箱主 App 完成。
+
+---
+
 ## 只显示你订阅的那几家
 
 没订阅的渠道不必出现在界面上：
@@ -207,13 +223,16 @@ python windows\api_usage.py --list           :: 只看识别到的凭据（脱�
 ```
 QuotaBar.xcodeproj/   手写工程：App + Widget Extension 两个 target
 App/                      QuotaBarApp(TabView + AppDelegate), StatusView(用量 + 供应商勾选),
+                          DailyUsageView(每日用量/自动归因/备注), UsageLedgerCoordinator(后台账本同步),
                           SettingsView(手动 Key + 显示范围 + 警戒 + 推送),
                           StatusBarController(菜单栏项与菜单), QuotaAlertCenter(定时检查),
                           PushChannels(邮件 / 企业微信)
 Widget/                   时间线、RefreshUsageIntent（交互式刷新按钮）、三种尺寸视图
-Shared/                   Models(+DotEnv), ProvidersStore(cc-switch 识别), QueryService(五厂商),
+Shared/                   Models(+DotEnv), ProvidersStore(cc-switch 识别), QueryService(各供应商),
+                          DailyUsageModels(日汇总/差值/归因纯逻辑), UsageLedger(SQLite 账本与备注),
                           DisplayPreferences(显示偏好), SnapshotCache, ViewHelpers
-scripts/                  UsageCheck.swift(终端自检), make_icons.swift(图标生成)
+scripts/                  UsageCheck.swift(终端自检), DailyUsageCheck.swift(日账本纯逻辑+SQLite 自检),
+                          PlanParsersCheck.swift(解析口径), make_icons.swift(图标生成)
 windows/                  Windows 命令行版（Python 单文件，能力等价）
 ```
 

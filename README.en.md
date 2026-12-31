@@ -78,6 +78,22 @@ Local notifications when any window of Volcengine / Zhipu / OpenCode Go / Comman
 
 ---
 
+## Daily usage & notes (by-day review)
+
+The **Daily Usage** tab answers: *how much quota/tokens each provider used on a given day, why, and how to save tokens next time*.
+
+- **Browse by day**: previous/next day, calendar date picker, "Today", and a 14-day quick strip (with a note icon on days that have notes).
+- **Three complementary data sources (labelled separately, never conflated)**:
+  1. **Official daily summary (CommandCode)** — `GET /alpha/usage/summary?since=<UTC midnight>` differences between adjacent local-midnight boundaries give account-wide daily input/output tokens, request counts, and monthly-pool credits. Past days are cached permanently; only "today since midnight" is refreshed. `since` must be UTC `...Z` (offsets like `+08:00` return 0 upstream).
+  2. **Local Hermes token attribution (all cloud providers + local models)** — read-only cursor deltas over `session_model_usage` in `~/.hermes/state.db` every 5 minutes. On first backfill, rows whose `first_seen` and `last_seen` fall on the same calendar day land 100% on that day; cross-day rows are prorated by time overlap and flagged `approx`. Plaintext `agent.log*` is intentionally not parsed (multi-process rotation drops lines; mixing partial logs with row remainders double-counts). Channels are matched by `billing_base_url` first (`custom` can be Volcengine or local Strata); loopback / LAN / Tailscale (`100.x`) endpoints are shown as **local models** and never counted against cloud quotas.
+  3. **Quota sample deltas (all queried providers)** — every snapshot write records samples (debounced), summing balance drops (recharges ignored) and positive `used`/`percent` deltas within unchanged `resetTime` windows (resets skipped; sliding 5h windows excluded). `balanceUnit` (e.g. `credits`) wins over `currency` so CommandCode credits aren't shown as `$`.
+- **Automatic insights & breakdown**: cache hit rate, average prompt size, auxiliary task share (compression / background review / approval / title), top sessions (with titles and surfaces) and cron concentration, and "official usage without local Hermes records" (other clients/devices sharing the key). Breakdown tabs by model / session / task.
+- **Notes**: per-day overall note and per-provider notes with quick tags, templates, auto-save (0.8s idle or on day switch), recent-note jump-back, and one-click **Markdown report copy**.
+
+Everything is stored in `usage-ledger.sqlite` (`0600`, WAL, no API keys) inside the App Group container. The sandboxed widget only writes quota samples; reading local Hermes databases and official summary endpoints happens in the unsandboxed app.
+
+---
+
 ## Show only the providers you actually pay for
 
 Unsubscribed services don't have to appear anywhere:
@@ -192,13 +208,16 @@ Each provider shows where its active credentials come from (which cc-switch entr
 ```
 QuotaBar.xcodeproj/   Hand-written project: app + widget extension targets
 App/                      QuotaBarApp (TabView + AppDelegate), StatusView (usage + provider toggles),
+                          DailyUsageView (daily usage/insights/notes), UsageLedgerCoordinator (background sync),
                           SettingsView (manual keys + display scope + alerts + push),
                           StatusBarController (menu bar item and menu), QuotaAlertCenter (polling),
                           PushChannels (SMTP / WeCom)
 Widget/                   Timeline, RefreshUsageIntent (interactive refresh), the three layouts
-Shared/                   Models (+DotEnv), ProvidersStore (cc-switch discovery), QueryService (5 providers),
+Shared/                   Models (+DotEnv), ProvidersStore (cc-switch discovery), QueryService (providers),
+                          DailyUsageModels (day totals/deltas/insights), UsageLedger (SQLite ledger & notes),
                           DisplayPreferences, SnapshotCache, ViewHelpers
-scripts/                  UsageCheck.swift (terminal self-check), make_icons.swift (icon generation)
+scripts/                  UsageCheck.swift (terminal self-check), DailyUsageCheck.swift (daily ledger checks),
+                          PlanParsersCheck.swift (parsers), make_icons.swift (icon generation)
 windows/                  Windows CLI (single-file Python, feature-equivalent)
 ```
 
